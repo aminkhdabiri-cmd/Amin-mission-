@@ -1,5 +1,7 @@
 "use client";
 
+import { publicAsset } from "@/lib/deployment";
+
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import {
   ACTIVITY_LABELS,
@@ -251,7 +253,7 @@ export default function MissionApp() {
     window.addEventListener("online", onlineHandler);
     window.addEventListener("offline", offlineHandler);
     window.addEventListener("beforeinstallprompt", installHandler);
-    if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    if ("serviceWorker" in navigator) void navigator.serviceWorker.register(publicAsset("sw.js")).catch(() => undefined);
     return () => {
       active = false;
       window.clearTimeout(hydration);

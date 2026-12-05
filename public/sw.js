@@ -1,5 +1,10 @@
-const CACHE_NAME = "amin-mission-1406-v1";
-const APP_SHELL = ["/", "/manifest.json", "/icon.svg"];
+// Resolve from the worker's own directory, not the account-wide domain root.
+const APP_ROOT = new URL("./", self.location.href);
+const APP_PATH = APP_ROOT.pathname;
+const CACHE_NAME = `amin-mission-1406-${APP_PATH}-v2`;
+const CACHE_PREFIX = `amin-mission-1406-${APP_PATH}-`;
+const appUrl = (path = "") => new URL(path, APP_ROOT).href;
+const APP_SHELL = [appUrl(), appUrl("manifest.json"), appUrl("icon.svg")];
 const STATIC_ASSET = /\/_next\/static\/|\.(?:css|js|svg|png|jpg|jpeg|webp|woff2?)$/i;
 
 async function precacheAppShell() {
@@ -13,7 +18,7 @@ async function precacheAppShell() {
     }
   }));
 
-  const document = await cache.match("/");
+  const document = await cache.match(appUrl());
   if (!document) return;
   const html = await document.clone().text();
   const assets = [...html.matchAll(/(?:src|href)=["']([^"']*\/_next\/static\/[^"']+)["']/g)]
@@ -36,7 +41,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("amin-mission-") && key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -46,7 +51,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(APP_PATH)) return;
 
   if (request.mode === "navigate") {
     event.respondWith((async () => {
@@ -55,17 +60,17 @@ self.addEventListener("fetch", (event) => {
         const response = await fetch(request);
         if (response.ok) {
           await cache.put(request, response.clone());
-          if (url.pathname === "/") await cache.put("/", response.clone());
+          if (url.pathname === APP_PATH) await cache.put(appUrl(), response.clone());
         }
         return response;
       } catch {
-        return (await cache.match(request)) || (await cache.match("/")) || Response.error();
+        return (await cache.match(request)) || (await cache.match(appUrl())) || Response.error();
       }
     })());
     return;
   }
 
-  if (STATIC_ASSET.test(url.pathname) || url.pathname === "/manifest.json") {
+  if (STATIC_ASSET.test(url.pathname) || url.href === appUrl("manifest.json")) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(request);

@@ -1,12 +1,12 @@
 {
-  "id": "/",
+  "id": "./",
   "name": "AMIN | MISSION 1406",
   "short_name": "MISSION 1406",
   "description": "مرکز فرماندهی آفلاین برنامهٔ مطالعاتی کنکور ۱۴۰۶",
   "lang": "fa-IR",
   "dir": "rtl",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#080a12",
@@ -14,7 +14,7 @@
   "categories": ["education", "productivity"],
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

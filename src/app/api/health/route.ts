@@ -1,13 +1,8 @@
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
+// GitHub Pages has no server process or PostgreSQL connection. The application
+// already stores all user data in IndexedDB, with its localStorage fallback.
+// Export a deployment-health document rather than querying an unused server DB.
+export const dynamic = "force-static";
 
-export const dynamic = "force-dynamic";
-
-export async function GET() {
-  try {
-    await db.execute(sql`select 1`);
-    return Response.json({ ok: true });
-  } catch {
-    return Response.json({ ok: false }, { status: 500 });
-  }
+export function GET() {
+  return Response.json({ ok: true, mode: "static", storage: "browser" });
 }

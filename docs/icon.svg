@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="17" y1="12" x2="112" y2="119" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b293ff"/>
+      <stop offset=".58" stop-color="#7658dc"/>
+      <stop offset="1" stop-color="#4b397f"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="34" y1="22" x2="90" y2="104" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#ded2ff" stop-opacity=".7"/>
+    </linearGradient>
+    <filter id="glow" x="12" y="9" width="104" height="110" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="34" fill="#100e1a"/>
+  <rect x="11" y="11" width="106" height="106" rx="30" fill="url(#bg)" stroke="#cbbaff" stroke-opacity=".48" stroke-width="2"/>
+  <rect x="16" y="16" width="96" height="96" rx="26" stroke="#fff" stroke-opacity=".16"/>
+  <path d="M79 35H51L34 91h15l4-14h24l5 14h16L79 35Zm-4 30H57l8-19 10 19Z" fill="url(#shine)" filter="url(#glow)"/>
+  <circle cx="97" cy="30" r="4" fill="#e7dcff"/>
+</svg>

@@ -1,20 +1,21 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
+import { publicAsset } from "@/lib/deployment";
 
 export const metadata: Metadata = {
   title: "AMIN | MISSION 1406",
   description: "مرکز فرماندهی آفلاین برنامهٔ مطالعاتی کنکور ۱۴۰۶؛ Every Task Counts. Every Day Matters.",
   applicationName: "AMIN | MISSION 1406",
-  manifest: "/manifest.json",
+  manifest: publicAsset("manifest.json"),
   appleWebApp: {
     capable: true,
     title: "MISSION 1406",
     statusBarStyle: "black-translucent",
   },
   icons: {
-    icon: "/icon.svg",
-    apple: "/icon.svg",
+    icon: publicAsset("icon.svg"),
+    apple: publicAsset("icon.svg"),
   },
 };
 
