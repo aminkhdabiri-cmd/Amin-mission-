@@ -7,6 +7,11 @@
 //
 // Live mode: set a provider + API key in Settings. The key is stored ONLY in
 // localStorage (never sent anywhere except the provider's own API).
+//
+// CORS: Meshy/Tripo APIs block direct browser calls ("Failed to fetch").
+// Fix: deploy the free Hugging Face Space bridge (script in the app) and
+// paste its URL into Settings → "Bridge / Proxy URL". All provider requests
+// are then routed through your bridge: POST {url, method, headers, body}.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PROVIDERS = {
@@ -16,6 +21,7 @@ export const PROVIDERS = {
 }
 
 const KEY_STORE = 'truckforge.apiKeys'
+const PROXY_STORE = 'truckforge.proxyUrl'
 
 export function loadApiKeys() {
   try { return JSON.parse(localStorage.getItem(KEY_STORE) || '{}') } catch { return {} }
@@ -24,6 +30,10 @@ export function saveApiKey(provider, key) {
   const keys = loadApiKeys()
   if (key) keys[provider] = key; else delete keys[provider]
   localStorage.setItem(KEY_STORE, JSON.stringify(keys))
+}
+export function loadProxyUrl() { return localStorage.getItem(PROXY_STORE) || '' }
+export function saveProxyUrl(url) {
+  if (url) localStorage.setItem(PROXY_STORE, url); else localStorage.removeItem(PROXY_STORE)
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -46,16 +56,29 @@ export const PIPELINE_STAGES = [
   { id: 'done', label: 'Completed' },
 ]
 
+// Fetch that optionally routes through the user's HF Space bridge.
+async function apiFetch(url, { method = 'GET', headers = {}, body = null, proxyUrl = '' } = {}) {
+  if (proxyUrl) {
+    const res = await fetch(proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, method, headers, body: body ? JSON.parse(body) : null }),
+    })
+    if (!res.ok) throw new Error(`Bridge HTTP ${res.status}`)
+    const { status, body: data } = await res.json()
+    return { ok: status >= 200 && status < 300, status, json: async () => data, text: async () => (typeof data === 'string' ? data : JSON.stringify(data)) }
+  }
+  return fetch(url, { method, headers, body })
+}
+
 /**
  * Run the generation pipeline.
- * @param {{provider:string, apiKey:string, images:{slot:string,dataUrl:string}[], game:string, hasInterior:boolean, onProgress:(p:{stage:number,progress:number,status:string,note?:string})=>void}} opts
  * @returns {Promise<{modelUrl:string|null, taskId:string, mock:boolean, color:string}>}
  */
-export async function runGeneration({ provider, apiKey, images, game, hasInterior, onProgress }) {
+export async function runGeneration({ provider, apiKey, images, game, hasInterior, proxyUrl = '', onProgress }) {
   const taskId = `${provider}-${Date.now().toString(36)}`
 
   if (provider === 'mock' || !apiKey) {
-    // ── Mock pipeline: ~9s, staged progress, procedural model at the end ──
     const stages = [12, 38, 62, 84, 100]
     for (let i = 0; i < stages.length; i++) {
       onProgress({ stage: i, progress: stages[i], status: i < stages.length - 1 ? 'processing' : 'completed',
@@ -65,17 +88,15 @@ export async function runGeneration({ provider, apiKey, images, game, hasInterio
     return { modelUrl: null, taskId, mock: true, color: pickColor(images.length) }
   }
 
-  // ── Live providers ──────────────────────────────────────────────────────
-  // NOTE: Meshy/Tripo APIs are CORS-restricted from browsers in many regions.
-  // If the fetch below fails with a CORS/network error, use the Hugging Face
-  // Space bridge (see the "Serverless Tools" panel in the app) as a proxy.
   try {
-    if (provider === 'meshy') return await runMeshy({ apiKey, images, onProgress, taskId })
-    if (provider === 'tripo') return await runTripo({ apiKey, images, onProgress, taskId })
+    if (provider === 'meshy') return await runMeshy({ apiKey, images, proxyUrl, onProgress, taskId })
+    if (provider === 'tripo') return await runTripo({ apiKey, images, proxyUrl, onProgress, taskId })
   } catch (err) {
+    const cors = /failed to fetch|network|load failed/i.test(err.message)
     throw new Error(
-      `${PROVIDERS[provider]?.label || provider} request failed: ${err.message}. ` +
-      `This is usually CORS or an invalid key — try the Hugging Face Space bridge, or switch to Mock mode.`
+      cors
+        ? `${PROVIDERS[provider]?.label || provider}: browser blocked the request (CORS). Deploy the Hugging Face Space bridge (Serverless tools section) and paste its URL in API Settings — or switch to Mock mode.`
+        : `${PROVIDERS[provider]?.label || provider} request failed: ${err.message}`
     )
   }
   throw new Error('Unknown provider')
@@ -87,13 +108,12 @@ function pickColor(seed) {
 }
 
 // Meshy: POST /v2/image-to-3d  →  poll GET /v2/image-to-3d/{task_id}
-async function runMeshy({ apiKey, images, onProgress, taskId }) {
+async function runMeshy({ apiKey, images, proxyUrl, onProgress, taskId }) {
   const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
-  const res = await fetch('https://api.meshy.ai/v2/image-to-3d', {
-    method: 'POST', headers,
+  const res = await apiFetch('https://api.meshy.ai/v2/image-to-3d', {
+    method: 'POST', headers, proxyUrl,
     body: JSON.stringify({
       image_url: images[0]?.dataUrl,
-      // Meshy multi-view: pass extra views when available
       ...(images.length > 1 ? { multi_view: images.map((i) => i.dataUrl) } : {}),
       enable_pbr: true, should_remesh: true, should_texture: true,
     }),
@@ -104,7 +124,7 @@ async function runMeshy({ apiKey, images, onProgress, taskId }) {
 
   for (let i = 0; i < 60; i++) {
     await sleep(3000)
-    const poll = await fetch(`https://api.meshy.ai/v2/image-to-3d/${id}`, { headers: { Authorization: `Bearer ${apiKey}` } })
+    const poll = await apiFetch(`https://api.meshy.ai/v2/image-to-3d/${id}`, { headers: { Authorization: `Bearer ${apiKey}` }, proxyUrl })
     const data = await poll.json()
     const pct = Math.min(95, 15 + i * 3)
     onProgress({ stage: data.status === 'SUCCEEDED' ? 4 : 1, progress: data.status === 'SUCCEEDED' ? 100 : pct, status: data.status === 'SUCCEEDED' ? 'completed' : 'processing' })
@@ -115,10 +135,10 @@ async function runMeshy({ apiKey, images, onProgress, taskId }) {
 }
 
 // Tripo3D: POST /v2.5/task (image-to-3d) → poll GET /v2.5/task/{task_id}
-async function runTripo({ apiKey, images, onProgress, taskId }) {
+async function runTripo({ apiKey, images, proxyUrl, onProgress, taskId }) {
   const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
-  const res = await fetch('https://api.tripo3d.ai/v2.5/task', {
-    method: 'POST', headers,
+  const res = await apiFetch('https://api.tripo3d.ai/v2.5/task', {
+    method: 'POST', headers, proxyUrl,
     body: JSON.stringify({ type: 'image_to_3d', file: { url: images[0]?.dataUrl }, model_seed: 42 }),
   })
   if (!res.ok) throw new Error(`HTTP ${res.status} — ${await res.text().then((t) => t.slice(0, 160))}`)
@@ -127,7 +147,7 @@ async function runTripo({ apiKey, images, onProgress, taskId }) {
 
   for (let i = 0; i < 60; i++) {
     await sleep(3000)
-    const poll = await fetch(`https://api.tripo3d.ai/v2.5/task/${id}`, { headers: { Authorization: `Bearer ${apiKey}` } })
+    const poll = await apiFetch(`https://api.tripo3d.ai/v2.5/task/${id}`, { headers: { Authorization: `Bearer ${apiKey}` }, proxyUrl })
     const { data } = await poll.json()
     const pct = Math.min(95, 15 + i * 3)
     onProgress({ stage: data.status === 'success' ? 4 : 1, progress: data.status === 'success' ? 100 : pct, status: data.status === 'success' ? 'completed' : 'processing' })

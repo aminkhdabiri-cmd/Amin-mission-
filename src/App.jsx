@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import Dropzone, { InteriorDropzone } from './components/Dropzone.jsx'
 const Viewer3D = React.lazy(() => import('./components/Viewer3D.jsx'))
-import { PROVIDERS, PIPELINE_STAGES, runGeneration, fileToDataUrl, loadApiKeys, saveApiKey } from './lib/aiEngine.js'
+import { PROVIDERS, PIPELINE_STAGES, runGeneration, fileToDataUrl, loadApiKeys, saveApiKey, loadProxyUrl, saveProxyUrl } from './lib/aiEngine.js'
 import { downloadScsPackage } from './lib/scsPackager.js'
 
 const VIEWS = [
@@ -21,23 +21,41 @@ const GAMES = {
   ats: { id: 'ats', name: 'American Truck Simulator', short: 'ATS', tag: 'USA · long-haul', classes: ['Semi Tractor', 'Day Cab', 'Sleeper Cab', 'Pickup / Light'] },
 }
 
-const HF_SCRIPT = `# Hugging Face Space bridge (Gradio) — proxies Meshy/Tripo calls
-# to bypass browser CORS. Deploy free at huggingface.co/spaces
-import gradio as gr, requests
+const VEHICLE_TYPES = {
+  truck: { id: 'truck', label: 'Truck / کامیون', classes: ['Heavy Truck', 'Rigid Truck', 'Tractor Unit', 'Van / Light'] },
+  car: { id: 'car', label: 'Car / ماشین', classes: ['Sedan', 'Hatchback', 'SUV / Crossover', 'Sports Car', 'Classic Car'] },
+  van: { id: 'van', label: 'Van / ون', classes: ['Cargo Van', 'Passenger Van', 'Camper Van'] },
+  bus: { id: 'bus', label: 'Bus / اتوبوس', classes: ['City Bus', 'Coach / Tour Bus', 'School Bus'] },
+  pickup: { id: 'pickup', label: 'Pickup / وانت', classes: ['Single Cab', 'Double Cab', 'Off-road Pickup'] },
+}
 
-def proxy(url, key, payload):
-    r = requests.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json=payload, timeout=120)
-    return r.status_code, r.text[:2000]
+const HF_SCRIPT = `# Hugging Face Space bridge (FastAPI) — proxies Meshy/Tripo calls
+# to bypass browser CORS. Deploy free at huggingface.co/spaces (SDK: FastAPI).
+import requests
+from fastapi import FastAPI
+from pydantic import BaseModel
 
-with gr.Blocks(title="TruckForge AI Bridge") as demo:
-    gr.Markdown("## TruckForge AI — 3D API Bridge\\nPaste your Meshy/Tripo key, then point the app's API base URL here.")
-    key = gr.Textbox(label="API key", type="password")
-    url = gr.Textbox(label="Provider endpoint", value="https://api.meshy.ai/v2/image-to-3d")
-    payload = gr.Textbox(label="JSON payload", lines=6)
-    out = gr.Textbox(label="Response", lines=8)
-    gr.Button("Send").click(proxy, [url, key, payload], out)
+app = FastAPI()
 
-demo.launch()`
+class Req(BaseModel):
+    url: str
+    method: str = "POST"
+    headers: dict = {}
+    body: dict | None = None
+
+@app.post("/proxy")
+def proxy(r: Req):
+    resp = requests.request(r.method, r.url, headers=r.headers, json=r.body, timeout=120)
+    try:
+        data = resp.json()
+    except Exception:
+        data = resp.text
+    return {"status": resp.status_code, "body": data}
+
+@app.get("/")
+def root():
+    return {"ok": True, "bridge": "TruckForge AI proxy"}
+`
 
 function Section({ icon: Icon, title, subtitle, children, right }) {
   return (
@@ -60,7 +78,10 @@ function Section({ icon: Icon, title, subtitle, children, right }) {
 export default function App() {
   const [views, setViews] = useState({}) // slot -> {file, preview}
   const [game, setGame] = useState('ets2')
-  const [vehicleClass, setVehicleClass] = useState(GAMES.ets2.classes[0])
+  const [vehicleType, setVehicleType] = useState('truck')
+  const [vehicleClass, setVehicleClass] = useState(VEHICLE_TYPES.truck.classes[0])
+  const [proxyUrl, setProxyUrl] = useState(loadProxyUrl())
+  const [proxyDraft, setProxyDraft] = useState(loadProxyUrl())
   const [hasInterior, setHasInterior] = useState(false)
   const [interior, setInterior] = useState(null)
   const [meta, setMeta] = useState({ title: 'My Custom AI Truck', author: 'TruckForge User', version: '1.0.0', description: 'AI-generated truck mod created with TruckForge AI.' })
@@ -98,7 +119,7 @@ export default function App() {
     try {
       const images = VIEWS.filter((v) => views[v.slot]).map((v) => ({ slot: v.slot, dataUrl: views[v.slot].preview }))
       const result = await runGeneration({
-        provider, apiKey, images, game, hasInterior,
+        provider, apiKey, images, game, hasInterior, proxyUrl,
         onProgress: (p) => setGen((g) => ({ ...g, ...p })),
       })
       setGen((g) => ({ ...g, status: 'completed', progress: 100, stage: 4, modelUrl: result.modelUrl, color: result.color, taskId: result.taskId }))
@@ -112,12 +133,12 @@ export default function App() {
     setPacking(true)
     try {
       const images = VIEWS.filter((v) => views[v.slot]).map((v) => ({ slot: v.slot, file: views[v.slot].file }))
-      const res = await downloadScsPackage({ ...meta, game, hasInterior, images })
+      const res = await downloadScsPackage({ ...meta, game, hasInterior, vehicleType, images })
       setPack(res)
     } finally { setPacking(false) }
   }
 
-  const saveKey = () => { saveApiKey(provider, keyDraft.trim()); setApiKeys(loadApiKeys()); setShowSettings(false) }
+  const saveKey = () => { saveApiKey(provider, keyDraft.trim()); saveProxyUrl(proxyDraft.trim()); setApiKeys(loadApiKeys()); setProxyUrl(proxyDraft.trim()); setShowSettings(false) }
 
   const stepsDone = [uploaded > 0, true, true, gen.status === 'completed', gen.status === 'completed', !!pack]
 
@@ -144,7 +165,7 @@ export default function App() {
             <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ${provider === 'mock' ? 'bg-emerald-400/10 text-emerald-300 ring-emerald-400/30' : 'bg-cyan-400/10 text-cyan-300 ring-cyan-400/30'}`}>
               {PROVIDERS[provider].label}{provider !== 'mock' && apiKey ? ' · key saved' : ''}
             </span>
-            <button onClick={() => { setKeyDraft(apiKeys[provider] || ''); setShowSettings(true) }} className="glass-soft flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10">
+            <button onClick={() => { setKeyDraft(apiKeys[provider] || ''); setProxyDraft(proxyUrl); setShowSettings(true) }} className="glass-soft flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10">
               <Settings2 size={14} /> API Settings
             </button>
           </div>
@@ -170,10 +191,10 @@ export default function App() {
           </Section>
 
           {/* STEP 2 — game */}
-          <Section icon={Gamepad2} title="Step 2 — Target game" subtitle="Pick the simulator. Vehicle-class defaults load automatically for the chosen game.">
+          <Section icon={Gamepad2} title="Step 2 — Target game" subtitle="Pick the simulator and vehicle type — class defaults load automatically.">
             <div className="grid gap-3 sm:grid-cols-2">
               {Object.values(GAMES).map((g) => (
-                <button key={g.id} onClick={() => { setGame(g.id); setVehicleClass(GAMES[g.id].classes[0]) }}
+                <button key={g.id} onClick={() => setGame(g.id)}
                   className={`rounded-2xl p-5 text-left transition ${game === g.id ? 'neon-border bg-white/[0.07]' : 'glass-soft hover:bg-white/[0.07]'}`}>
                   <div className="flex items-center justify-between">
                     <span className="text-2xl font-black text-white">{g.short}</span>
@@ -184,9 +205,18 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <p className="mt-5 text-xs font-semibold uppercase tracking-wider text-slate-400">Vehicle type / نوع وسیله</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {Object.values(VEHICLE_TYPES).map((t) => (
+                <button key={t.id} onClick={() => { setVehicleType(t.id); setVehicleClass(VEHICLE_TYPES[t.id].classes[0]) }}
+                  className={`rounded-full px-4 py-2 text-sm font-semibold ring-1 transition ${vehicleType === t.id ? 'neon-border bg-white/[0.08] text-white' : 'glass-soft text-slate-300 hover:bg-white/[0.07]'}`}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
             <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-slate-400">Vehicle class (auto-loaded default)
               <select value={vehicleClass} onChange={(e) => setVehicleClass(e.target.value)} className="mt-2 w-full rounded-xl bg-white/5 px-4 py-3 text-sm text-white ring-1 ring-white/10 outline-none focus:ring-cyan-400/50">
-                {GAMES[game].classes.map((c) => <option key={c} className="bg-slate-900">{c}</option>)}
+                {VEHICLE_TYPES[vehicleType].classes.map((c) => <option key={c} className="bg-slate-900">{c}</option>)}
               </select>
             </label>
           </Section>
@@ -250,7 +280,12 @@ export default function App() {
                     <div className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-indigo-400 to-purple-400 transition-all duration-500" style={{ width: `${gen.progress}%` }} />
                   </div>
                   <p className="mt-2 text-xs text-slate-400">{gen.progress}%{gen.taskId ? ` · task ${gen.taskId}` : ''}{gen.note ? ` · ${gen.note}` : ''}</p>
-                  {gen.status === 'error' && <p className="mt-3 flex gap-2 rounded-xl bg-red-400/10 p-3 text-xs text-red-200 ring-1 ring-red-400/30"><AlertTriangle size={15} className="shrink-0" />{gen.note}</p>}
+                  {gen.status === 'error' && (
+                  <div className="mt-3 rounded-xl bg-red-400/10 p-3 text-xs text-red-200 ring-1 ring-red-400/30">
+                    <p className="flex gap-2"><AlertTriangle size={15} className="shrink-0" />{gen.note}</p>
+                    <button onClick={() => setProvider('mock')} className="mt-2 rounded-lg bg-white/10 px-3 py-1.5 font-semibold text-white hover:bg-white/20">Switch to Mock mode (works offline)</button>
+                  </div>
+                )}
                 </div>
                 <button onClick={handleGenerate} disabled={!canGenerate} className="btn-glow flex items-center justify-center gap-2 rounded-2xl px-6 py-3.5 font-bold text-white">
                   {gen.status === 'running' ? <><Loader2 className="animate-spin" size={18} /> Generating…</> : <><Sparkles size={18} /> Generate 3D Model</>}
@@ -265,7 +300,7 @@ export default function App() {
           {/* STEP 5 — preview */}
           <Section icon={Box} title="Step 5 — Interactive 3D preview" subtitle="Inspect the mesh with OrbitControls before exporting. Mock mode renders a procedural truck; live mode loads the AI GLB.">
             <React.Suspense fallback={<div className="flex h-[420px] items-center justify-center gap-2 rounded-2xl bg-white/[0.03] text-sm text-slate-400"><Loader2 className="animate-spin" size={18} /> Loading 3D engine…</div>}>
-              <Viewer3D modelUrl={gen.modelUrl} color={color} wireframe={wireframe} autoRotate={autoRotate} />
+              <Viewer3D modelUrl={gen.modelUrl} color={color} wireframe={wireframe} autoRotate={autoRotate} vehicleType={vehicleType} />
             </React.Suspense>
             <div className="mt-4 flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 rounded-full bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10">
@@ -364,6 +399,10 @@ export default function App() {
             ) : (
               <p className="mt-4 rounded-xl bg-emerald-400/10 p-3 text-xs text-emerald-200 ring-1 ring-emerald-400/25">Mock mode needs no key — the full pipeline, 3D preview and .scs download work offline.</p>
             )}
+            <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-slate-400">Bridge / Proxy URL (optional — fixes CORS)
+              <input value={proxyDraft} onChange={(e) => setProxyDraft(e.target.value)} placeholder="https://your-space.hf.space/proxy" className="mt-1.5 w-full rounded-xl bg-white/5 px-4 py-2.5 text-sm text-white ring-1 ring-white/10 outline-none focus:ring-cyan-400/50" />
+            </label>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">If the provider blocks browser calls (CORS / "Failed to fetch"), deploy the free Hugging Face Space bridge from the Serverless tools section and paste its URL here.</p>
             <div className="mt-5 flex gap-2">
               <button onClick={saveKey} className="btn-glow flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-white"><Play size={15} /> Save & use</button>
               <button onClick={() => setShowSettings(false)} className="glass-soft rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-200">Cancel</button>

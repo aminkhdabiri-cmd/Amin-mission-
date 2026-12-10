@@ -62,6 +62,50 @@ function ProceduralTruck({ color, wireframe }) {
   )
 }
 
+// Procedural car / van / bus / pickup from primitives (Mock mode preview).
+function ProceduralCar({ color, wireframe, vehicleType }) {
+  const g = useRef()
+  useFrame((_, dt) => { if (g.current) g.current.rotation.y += dt * 0.15 })
+  const mat = { color, roughness: 0.35, metalness: 0.25, wireframe }
+  const dark = { color: '#111827', roughness: 0.8, metalness: 0.1, wireframe }
+  const glass = { color: '#7dd3fc', roughness: 0.1, metalness: 0.6, wireframe }
+  const isBus = vehicleType === 'bus'
+  const isVan = vehicleType === 'van'
+  const len = isBus ? 5.4 : isVan ? 4.4 : 3.9
+  const h = isBus ? 1.9 : isVan ? 1.5 : 0.95
+  const wheel = (x, z) => (
+    <mesh key={`${x}-${z}`} position={[x, 0.34, z]} rotation={[0, 0, Math.PI / 2]}>
+      <cylinderGeometry args={[0.34, 0.34, 0.24, 20]} />
+      <meshStandardMaterial {...dark} />
+    </mesh>
+  )
+  return (
+    <group ref={g}>
+      <mesh position={[0, 0.5, 0]}><boxGeometry args={[1.05, 0.18, len]} /><meshStandardMaterial {...dark} /></mesh>
+      <mesh position={[0, h / 2 + 0.35, 0]}><boxGeometry args={[1.15, h, len]} /><meshStandardMaterial {...mat} /></mesh>
+      {/* cabin / windows */}
+      {!isBus && !isVan && (
+        <mesh position={[0, h + 0.28, -0.15]}><boxGeometry args={[1.0, 0.55, len * 0.45]} /><meshStandardMaterial {...glass} /></mesh>
+      )}
+      {(isBus || isVan) && (
+        <mesh position={[0, h + 0.1, 0]}><boxGeometry args={[1.17, 0.5, len * 0.92]} /><meshStandardMaterial {...glass} /></mesh>
+      )}
+      {/* headlights + taillights */}
+      {[-0.38, 0.38].map((x) => (
+        <mesh key={'h' + x} position={[x, 0.72, -len / 2 - 0.02]}><boxGeometry args={[0.22, 0.14, 0.04]} /><meshStandardMaterial color="#fef9c3" emissive="#facc15" emissiveIntensity={0.7} /></mesh>
+      ))}
+      {[-0.38, 0.38].map((x) => (
+        <mesh key={'t' + x} position={[x, 0.72, len / 2 + 0.02]}><boxGeometry args={[0.22, 0.14, 0.04]} /><meshStandardMaterial color="#fca5a5" emissive="#ef4444" emissiveIntensity={0.6} /></mesh>
+      ))}
+      {wheel(-0.56, -len / 2 + 0.85), wheel(0.56, -len / 2 + 0.85), wheel(-0.56, len / 2 - 0.85), wheel(0.56, len / 2 - 0.85)}
+      <mesh position={[0, -0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <circleGeometry args={[3.2, 40]} />
+        <meshBasicMaterial color="#000000" transparent opacity={0.35} />
+      </mesh>
+    </group>
+  )
+}
+
 function LoadedModel({ url }) {
   const { scene } = useGLTF(url)
   const g = useRef()
@@ -78,7 +122,7 @@ function LoadedModel({ url }) {
   )
 }
 
-export default function Viewer3D({ modelUrl, color, wireframe, autoRotate }) {
+export default function Viewer3D({ modelUrl, color, wireframe, autoRotate, vehicleType = 'truck' }) {
   return (
     <div className="relative h-[420px] w-full overflow-hidden rounded-2xl">
       <Canvas camera={{ position: [5.2, 3.2, 5.2], fov: 42 }} dpr={[1, 2]}>
@@ -87,7 +131,9 @@ export default function Viewer3D({ modelUrl, color, wireframe, autoRotate }) {
         <directionalLight position={[-6, 4, -6]} intensity={0.5} color="#818cf8" />
         <pointLight position={[0, 3, 0]} intensity={0.4} color="#06b6d4" />
         <Suspense fallback={<Html center><div className="text-sm text-slate-300">Loading model…</div></Html>}>
-          {modelUrl ? <LoadedModel url={modelUrl} /> : <ProceduralTruck color={color} wireframe={wireframe} />}
+          {modelUrl ? <LoadedModel url={modelUrl} /> : vehicleType === 'truck'
+            ? <ProceduralTruck color={color} wireframe={wireframe} />
+            : <ProceduralCar color={color} wireframe={wireframe} vehicleType={vehicleType} />}
         </Suspense>
         <OrbitControls makeDefault autoRotate={autoRotate} autoRotateSpeed={1.2} enableDamping />
         <gridHelper args={[12, 12, '#334155', '#1e293b']} position={[0, -0.03, 0]} />

@@ -37,7 +37,7 @@ manifest : _nameless.${slug} {
 }`
 }
 
-function vehicleDef({ slug, title, game }) {
+function vehicleDef({ slug, title, game, vehicleType }) {
   const gameTag = game === 'ats' ? 'ats' : 'ets2'
   return `SiiNunit
 {
@@ -45,44 +45,44 @@ vehicle : _nameless.${slug} {
  name: "${title}"
  slug: "${slug}"
  game: "${gameTag}"
- data_path: "/def/vehicle/truck/${slug}/"
- vehicle_path: "/vehicle/truck/${slug}/"
+ data_path: "/def/vehicle/${vehicleType}/${slug}/"
+ vehicle_path: "/vehicle/${vehicleType}/${slug}/"
 }
 }`
 }
 
-function accessoryDef({ slug, title }) {
+function accessoryDef({ slug, title, vehicleType }) {
   return `SiiNunit
 {
 accessory : _nameless.${slug}.accessory {
  name: "${title} — Accessory"
  part_type: "vehicle"
- data_path: "/def/vehicle/truck/${slug}/accessory/"
+ data_path: "/def/vehicle/${vehicleType}/${slug}/accessory/"
 }
 }`
 }
 
-function interiorDef({ slug, hasInterior }) {
+function interiorDef({ slug, hasInterior, vehicleType }) {
   return hasInterior
     ? `SiiNunit
-{\naccessory : _nameless.${slug}.interior {\n name: "Custom Interior (uploaded photos)"\n part_type: "interior"\n data_path: "/def/vehicle/truck/${slug}/interior/"\n}\n}`
+{\naccessory : _nameless.${slug}.interior {\n name: "Custom Interior (uploaded photos)"\n part_type: "interior"\n data_path: "/def/vehicle/${vehicleType}/${slug}/interior/"\n}\n}`
     : `SiiNunit
-{\naccessory : _nameless.${slug}.interior {\n name: "Default Low-Poly Interior Template"\n part_type: "interior"\n data_path: "/def/vehicle/truck/${slug}/interior/"\n note: "Pre-configured low-poly cabin template attached automatically (no interior photos provided)."\n}\n}`
+{\naccessory : _nameless.${slug}.interior {\n name: "Default Low-Poly Interior Template"\n part_type: "interior"\n data_path: "/def/vehicle/${vehicleType}/${slug}/interior/"\n note: "Pre-configured low-poly cabin template attached automatically (no interior photos provided)."\n}\n}`
 }
 
-const PLACEHOLDER_PMG = (slug) =>
-  `TruckForge AI placeholder for ${slug}/truck.pmg\n` +
+const PLACEHOLDER_PMG = (slug, modelName) =>
+  `TruckForge AI placeholder for ${slug}/${modelName}\n` +
   `This file must be replaced with a real SCS PMG binary.\n` +
   `Pipeline: generated GLB → Blender (SCS Blender Tools) → export .pmg/.pmd\n` +
   `See README_MOD.txt inside this package for step-by-step conversion.\n`
 
-const PLACEHOLDER_PMD = (slug) =>
-  `TruckForge AI placeholder for ${slug}/truck.pmd\n` +
+const PLACEHOLDER_PMD = (slug, modelName) =>
+  `TruckForge AI placeholder for ${slug}/${modelName}\n` +
   `Mesh descriptor — replace via SCS Blender Tools export (see README_MOD.txt).\n`
 
 const MATERIAL = (slug) => `SiiNunit\n{\nmaterial : _nameless.${slug}.mat {\n name: "AI Generated Paint"\n shader: "custom/vehicle"\n}\n}`
 
-const README_MOD = ({ title, game, slug, hasInterior, mock }) => `
+const README_MOD = ({ title, game, slug, hasInterior, mock, vehicleType }) => `
 ${title} — ${game === 'ats' ? 'American Truck Simulator' : 'Euro Truck Simulator 2'} Mod
 Generated with TruckForge AI${mock ? ' (Mock mode — procedural preview model)' : ''}.
 
@@ -96,8 +96,8 @@ The generated GLB is a game-ready preview mesh. SCS games need binary
 .pmg/.pmd files:
   a. Install Blender + SCS Blender Tools (official SCS forum).
   b. Import the GLB, clean topology, set up materials under
-     /vehicle/truck/${slug}/materials/.
-  c. Export truck.pmg + truck.pmd, replacing the placeholders in this package.
+     /vehicle/${vehicleType}/${slug}/materials/.
+  c. Export the .pmg + .pmd model files, replacing the placeholders in this package.
   d. Re-zip the folder as .scs (or keep as a loose mod folder).
 
 INTERIOR: ${hasInterior
@@ -109,7 +109,7 @@ INTERIOR: ${hasInterior
  * Build the .scs archive in-memory.
  * @returns {Promise<{blob:Blob, fileName:string, entries:string[]}>}
  */
-export async function buildScsPackage({ title, author, version, description, game, hasInterior, images = [], modelBlob = null }) {
+export async function buildScsPackage({ title, author, version, description, game, hasInterior, vehicleType = 'truck', images = [], modelBlob = null }) {
   const slug = slugify(title)
   const created = new Date().toISOString().slice(0, 10)
   const zip = new JSZip()
@@ -118,12 +118,13 @@ export async function buildScsPackage({ title, author, version, description, gam
   root.file('manifest.sii', manifestSii({ title, author, version, game, slug, description, created }))
   root.file('mod_description.txt',
     `${title}\nby ${author} — v${version}\n\n${description}\n\nTarget: ${game === 'ats' ? 'American Truck Simulator (ATS)' : 'Euro Truck Simulator 2 (ETS2)'}\nGenerated with TruckForge AI on ${created}\n`)
-  root.file('README_MOD.txt', README_MOD({ title, game, slug, hasInterior, mock: !modelBlob }))
+  root.file('README_MOD.txt', README_MOD({ title, game, slug, hasInterior, mock: !modelBlob, vehicleType }))
 
   // vehicle tree
-  const v = root.folder(`vehicle/truck/${slug}`)
-  v.file('truck.pmg', PLACEHOLDER_PMG(slug))
-  v.file('truck.pmd', PLACEHOLDER_PMD(slug))
+  const v = root.folder(`vehicle/${vehicleType}/${slug}`)
+  const modelName = vehicleType === 'truck' ? 'truck' : vehicleType
+  v.file(`${modelName}.pmg`, PLACEHOLDER_PMG(slug, `${modelName}.pmg`))
+  v.file(`${modelName}.pmd`, PLACEHOLDER_PMD(slug, `${modelName}.pmd`))
   v.folder('materials').file(`${slug}.sii`, MATERIAL(slug))
   if (modelBlob) v.file('truck_preview.glb', modelBlob)
   // embed reference photos so modders can texture-match in Blender
@@ -131,11 +132,11 @@ export async function buildScsPackage({ title, author, version, description, gam
   images.forEach((img, i) => { if (img?.file) refs.file(`${img.slot}.jpg`, img.file) })
 
   // def tree
-  const d = root.folder(`def/vehicle/truck/${slug}`)
-  d.file(`${slug}.sii`, vehicleDef({ slug, title, game }))
+  const d = root.folder(`def/vehicle/${vehicleType}/${slug}`)
+  d.file(`${slug}.sii`, vehicleDef({ slug, title, game, vehicleType }))
   const acc = d.folder('accessory')
-  acc.file(`${slug}_accessory.sii`, accessoryDef({ slug, title }))
-  d.folder('interior').file(`${slug}_interior.sii`, interiorDef({ slug, hasInterior }))
+  acc.file(`${slug}_accessory.sii`, accessoryDef({ slug, title, vehicleType }))
+  d.folder('interior').file(`${slug}_interior.sii`, interiorDef({ slug, hasInterior, vehicleType }))
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
   const fileName = `${slug}_v${version.replace(/[^0-9.]/g, '') || '1.0'}.scs`
