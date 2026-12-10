@@ -29,34 +29,48 @@ const VEHICLE_TYPES = {
   pickup: { id: 'pickup', label: 'Pickup / وانت', classes: ['Single Cab', 'Double Cab', 'Off-road Pickup'] },
 }
 
-const HF_SCRIPT = `# FastAPI bridge for TruckForge AI — forwards /proxy calls to Meshy/Tripo.
-# Deploy free: huggingface.co/new-space → SDK: FastAPI → paste this as app.py
-import requests
-from fastapi import FastAPI
+const HF_SCRIPT = `# TruckForge AI bridge — fixes CORS *and* Cloudflare 502 blocks.
+# Deploy free: huggingface.co/new-space -> SDK: FastAPI -> replace app.py with this.
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+import requests
+from urllib.parse import unquote
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+DROP = {"host","content-length","connection","accept-encoding","origin","referer"}
 
-class Req(BaseModel):
-    url: str
-    method: str = "POST"
-    headers: dict = {}
-    body: dict | None = None
-
-@app.post("/proxy")
-def proxy(r: Req):
-    upstream = requests.request(r.method, r.url, headers=r.headers, json=r.body, timeout=180)
-    try:
-        data = upstream.json()
-    except Exception:
-        data = upstream.text
-    return {"status": upstream.status_code, "body": data}
+def forward(method, target, headers, data=None, files=None):
+    h = {k:v for k,v in headers.items() if k.lower() not in DROP}
+    r = requests.request(method, target, headers=h, data=data, files=files, timeout=180)
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
 
 @app.get("/")
 def root():
     return {"ok": True, "bridge": "TruckForge AI"}
+
+@app.post("/proxy")
+async def proxy(request: Request):
+    target = request.query_params.get("target")
+    if target:                                  # raw pass-through (file uploads)
+        return forward(request.method, unquote(target), dict(request.headers),
+                       data=await request.body())
+    envelope = await request.json()             # JSON envelope (API calls)
+    r = requests.request(envelope.get("method","POST"), envelope["url"],
+                         headers={k:v for k,v in envelope.get("headers",{}).items() if k.lower() not in DROP},
+                         json=envelope.get("body"), timeout=180)
+    try: payload = r.json()
+    except Exception: payload = r.text
+    return {"status": r.status_code, "body": payload}
+
+@app.post("/upload")
+async def upload(request: Request):
+    target = request.query_params.get("target", "https://openapi.tripo3d.ai/v3/files")
+    form = await request.form()
+    files = {k:(v.filename, await v.read(), v.content_type)
+             for k,v in form.multi_items() if getattr(v,"filename",None)}
+    return forward("POST", target, dict(request.headers), files=files)
 `
 
 function Section({ icon: Icon, title, subtitle, children, right }) {
@@ -360,7 +374,7 @@ export default function App() {
               <div className="space-y-3">
                 <ol className="list-decimal space-y-1.5 pl-5 text-sm text-slate-300">
                   <li><strong className="text-white">Easiest:</strong> run the bundled server — <code>npm run build &amp;&amp; npm run serve</code>. The app and a CORS proxy run together, so live generation works with no extra setup.</li>
-                  <li><strong className="text-white">Static hosting (GitHub Pages):</strong> deploy the FastAPI bridge below to a free Hugging Face Space, then paste <code>https://your-space.hf.space/proxy</code> into API Settings → Bridge / Proxy URL.</li>
+                  <li><strong className="text-white">Static hosting / blocked IP:</strong> deploy the FastAPI bridge below to a free Hugging Face Space (SDK: FastAPI), then paste <code>https://your-space.hf.space</code> into API Settings → Bridge / Proxy URL.</li>
                   <li><strong className="text-white">No bridge needed:</strong> Mock mode builds a real low-poly GLB locally, so both the preview and the .scs always contain an actual 3D model.</li>
                   <li><strong className="text-white">Real .pmg/.pmd:</strong> Blender + SCS Blender Tools → import the GLB, export binaries, replace the placeholders.</li>
                 </ol>
@@ -410,7 +424,7 @@ export default function App() {
               <p className="mt-4 rounded-xl bg-emerald-400/10 p-3 text-xs text-emerald-200 ring-1 ring-emerald-400/25">Mock mode needs no key — the full pipeline, 3D preview and .scs download work offline.</p>
             )}
             <label className="mt-4 block text-xs font-semibold uppercase tracking-wider text-slate-400">Bridge / Proxy URL (optional — fixes CORS)
-              <input value={proxyDraft} onChange={(e) => setProxyDraft(e.target.value)} placeholder="https://your-space.hf.space/proxy" className="mt-1.5 w-full rounded-xl bg-white/5 px-4 py-2.5 text-sm text-white ring-1 ring-white/10 outline-none focus:ring-cyan-400/50" />
+              <input value={proxyDraft} onChange={(e) => setProxyDraft(e.target.value)} placeholder="https://your-space.hf.space" className="mt-1.5 w-full rounded-xl bg-white/5 px-4 py-2.5 text-sm text-white ring-1 ring-white/10 outline-none focus:ring-cyan-400/50" />
             </label>
             <p className="mt-2 text-[11px] leading-relaxed text-slate-500">If the provider blocks browser calls (CORS / "Failed to fetch"), deploy the free Hugging Face Space bridge from the Serverless tools section and paste its URL here.</p>
             <div className="mt-5 flex gap-2">
