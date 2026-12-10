@@ -8,7 +8,7 @@ export default {
         slate2: '#0f172a',
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        sans: ['Segoe UI', 'Roboto', 'Helvetica Neue', 'Arial', 'system-ui', 'sans-serif'],
       },
       animation: {
         'float-slow': 'float 14s ease-in-out infinite',
