@@ -29,13 +29,15 @@ const VEHICLE_TYPES = {
   pickup: { id: 'pickup', label: 'Pickup / وانت', classes: ['Single Cab', 'Double Cab', 'Off-road Pickup'] },
 }
 
-const HF_SCRIPT = `# Hugging Face Space bridge (FastAPI) — proxies Meshy/Tripo calls
-# to bypass browser CORS. Deploy free at huggingface.co/spaces (SDK: FastAPI).
+const HF_SCRIPT = `# FastAPI bridge for TruckForge AI — forwards /proxy calls to Meshy/Tripo.
+# Deploy free: huggingface.co/new-space → SDK: FastAPI → paste this as app.py
 import requests
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 app = FastAPI()
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 class Req(BaseModel):
     url: str
@@ -45,16 +47,16 @@ class Req(BaseModel):
 
 @app.post("/proxy")
 def proxy(r: Req):
-    resp = requests.request(r.method, r.url, headers=r.headers, json=r.body, timeout=120)
+    upstream = requests.request(r.method, r.url, headers=r.headers, json=r.body, timeout=180)
     try:
-        data = resp.json()
+        data = upstream.json()
     except Exception:
-        data = resp.text
-    return {"status": resp.status_code, "body": data}
+        data = upstream.text
+    return {"status": upstream.status_code, "body": data}
 
 @app.get("/")
 def root():
-    return {"ok": True, "bridge": "TruckForge AI proxy"}
+    return {"ok": True, "bridge": "TruckForge AI"}
 `
 
 function Section({ icon: Icon, title, subtitle, children, right }) {
@@ -117,12 +119,20 @@ export default function App() {
     setGen({ status: 'running', stage: 0, progress: 0, note: '', modelUrl: null, color, taskId: '' })
     setPack(null)
     try {
-      const images = VIEWS.filter((v) => views[v.slot]).map((v) => ({ slot: v.slot, dataUrl: views[v.slot].preview }))
+      const images = VIEWS.filter((v) => views[v.slot]).map((v) => ({ slot: v.slot, dataUrl: views[v.slot].preview, file: views[v.slot].file }))
       const result = await runGeneration({
         provider, apiKey, images, game, hasInterior, proxyUrl,
         onProgress: (p) => setGen((g) => ({ ...g, ...p })),
       })
-      setGen((g) => ({ ...g, status: 'completed', progress: 100, stage: 4, modelUrl: result.modelUrl, color: result.color, taskId: result.taskId }))
+      let modelUrl = result.modelUrl
+      if (result.mock) {
+        try {
+          const { buildVehicleGlb } = await import('./lib/modelBuilder.js')
+          const { blob } = await buildVehicleGlb({ vehicleType, color: result.color })
+          modelUrl = URL.createObjectURL(blob)
+        } catch { modelUrl = null }
+      }
+      setGen((g) => ({ ...g, status: 'completed', progress: 100, stage: 4, modelUrl, color: result.color, taskId: result.taskId }))
       setColor(result.color)
     } catch (err) {
       setGen((g) => ({ ...g, status: 'error', note: err.message }))
@@ -133,7 +143,7 @@ export default function App() {
     setPacking(true)
     try {
       const images = VIEWS.filter((v) => views[v.slot]).map((v) => ({ slot: v.slot, file: views[v.slot].file }))
-      const res = await downloadScsPackage({ ...meta, game, hasInterior, vehicleType, images })
+      const res = await downloadScsPackage({ ...meta, game, hasInterior, vehicleType, images, color })
       setPack(res)
     } finally { setPacking(false) }
   }
@@ -344,15 +354,15 @@ export default function App() {
           </Section>
 
           {/* Serverless / HF guide */}
-          <Section icon={Server} title="Serverless tools — CORS & Blender conversion" subtitle="If live API calls hit CORS limits, or you need heavy .pmg/.pmd conversion, use a free Hugging Face Space as a bridge."
+          <Section icon={Server} title="Serverless tools — CORS & Blender conversion" subtitle="Live calls are proxied by the bundled server; on static hosts use a free bridge. Mock mode always builds a real GLB."
             right={<button onClick={() => setShowHf(!showHf)} className="flex items-center gap-1 text-xs font-semibold text-cyan-300">{showHf ? 'Hide' : 'Show'} guide <ChevronDown size={14} className={showHf ? 'rotate-180' : ''} /></button>}>
             {showHf && (
               <div className="space-y-3">
-                <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-300">
-                  <li>Create a free Space at <span className="text-cyan-300">huggingface.co/spaces</span> → Gradio SDK.</li>
-                  <li>Paste the bridge script below into <code>app.py</code> and deploy.</li>
-                  <li>Point the app's provider endpoint at your Space URL (or call it from a tiny serverless function).</li>
-                  <li>For real .pmg/.pmd binaries: Blender + SCS Blender Tools (official SCS forum) — import GLB, export, replace placeholders.</li>
+                <ol className="list-decimal space-y-1.5 pl-5 text-sm text-slate-300">
+                  <li><strong className="text-white">Easiest:</strong> run the bundled server — <code>npm run build &amp;&amp; npm run serve</code>. The app and a CORS proxy run together, so live generation works with no extra setup.</li>
+                  <li><strong className="text-white">Static hosting (GitHub Pages):</strong> deploy the FastAPI bridge below to a free Hugging Face Space, then paste <code>https://your-space.hf.space/proxy</code> into API Settings → Bridge / Proxy URL.</li>
+                  <li><strong className="text-white">No bridge needed:</strong> Mock mode builds a real low-poly GLB locally, so both the preview and the .scs always contain an actual 3D model.</li>
+                  <li><strong className="text-white">Real .pmg/.pmd:</strong> Blender + SCS Blender Tools → import the GLB, export binaries, replace the placeholders.</li>
                 </ol>
                 <div className="relative">
                   <button onClick={() => { navigator.clipboard.writeText(HF_SCRIPT); setCopied(true); setTimeout(() => setCopied(false), 1600) }} className="absolute right-3 top-3 flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white backdrop-blur hover:bg-white/20">

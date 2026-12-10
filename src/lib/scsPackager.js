@@ -14,6 +14,7 @@
 // real .pmg/.pmd with the SCS Blender Tools / TS-SE-Tool (see in-app guide).
 // ─────────────────────────────────────────────────────────────────────────────
 import JSZip from 'jszip'
+import { buildVehicleGlb } from './modelBuilder.js'
 import FileSaver from 'file-saver'
 const { saveAs } = FileSaver
 
@@ -109,16 +110,23 @@ INTERIOR: ${hasInterior
  * Build the .scs archive in-memory.
  * @returns {Promise<{blob:Blob, fileName:string, entries:string[]}>}
  */
-export async function buildScsPackage({ title, author, version, description, game, hasInterior, vehicleType = 'truck', images = [], modelBlob = null }) {
+export async function buildScsPackage({ title, author, version, description, game, hasInterior, vehicleType = 'truck', images = [], modelBlob = null, color = '#2563eb' }) {
   const slug = slugify(title)
   const created = new Date().toISOString().slice(0, 10)
   const zip = new JSZip()
+
+  // Always ship a REAL 3D asset: use the AI-generated GLB, or build a
+  // low-poly vehicle mesh locally (Mock mode) so the package is never empty.
+  let glb = modelBlob
+  if (!glb) {
+    try { glb = (await buildVehicleGlb({ vehicleType, color: color || '#2563eb' })).blob } catch { glb = null }
+  }
   const root = zip.folder('mod_root')
 
   root.file('manifest.sii', manifestSii({ title, author, version, game, slug, description, created }))
   root.file('mod_description.txt',
     `${title}\nby ${author} — v${version}\n\n${description}\n\nTarget: ${game === 'ats' ? 'American Truck Simulator (ATS)' : 'Euro Truck Simulator 2 (ETS2)'}\nGenerated with TruckForge AI on ${created}\n`)
-  root.file('README_MOD.txt', README_MOD({ title, game, slug, hasInterior, mock: !modelBlob, vehicleType }))
+  root.file('README_MOD.txt', README_MOD({ title, game, slug, hasInterior, mock: !glb, vehicleType }))
 
   // vehicle tree
   const v = root.folder(`vehicle/${vehicleType}/${slug}`)
@@ -126,7 +134,7 @@ export async function buildScsPackage({ title, author, version, description, gam
   v.file(`${modelName}.pmg`, PLACEHOLDER_PMG(slug, `${modelName}.pmg`))
   v.file(`${modelName}.pmd`, PLACEHOLDER_PMD(slug, `${modelName}.pmd`))
   v.folder('materials').file(`${slug}.sii`, MATERIAL(slug))
-  if (modelBlob) v.file('truck_preview.glb', modelBlob)
+  if (glb) v.file(`${modelName}.glb`, glb)
   // embed reference photos so modders can texture-match in Blender
   const refs = v.folder('reference_photos')
   images.forEach((img, i) => { if (img?.file) refs.file(`${img.slot}.jpg`, img.file) })

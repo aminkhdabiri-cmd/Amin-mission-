@@ -1,17 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// AI3DEngine — modular client for Meshy / Tripo3D + fully offline Mock mode.
+// AI3DEngine — providers: Meshy (API v2), Tripo3D (API v3), and Mock (offline).
 //
-// Mock mode (default, no API key) simulates the whole async pipeline:
-//   pending → processing (upload → reconstruct → texture → rig) → completed
-// so the UI, 3D preview and .scs download flows can be tested end-to-end.
+// CORS strategy (all automatic, no user setup):
+//  • Bridge URL (optional, from Settings) → POST {url,method,headers,body}.
+//    Accepts either a JSON proxy ({status,body}) or a raw same-path proxy
+//    (e.g. Cloudflare Worker / Vercel function that forwards directly).
+//  • Same-origin '/__api/{provider}/...' — the Vite dev/preview server and the
+//    bundled Node server proxy to the real API, so no browser CORS at all.
+//  • Direct call as last resort (works only where CORS is allowed).
 //
-// Live mode: set a provider + API key in Settings. The key is stored ONLY in
-// localStorage (never sent anywhere except the provider's own API).
-//
-// CORS: Meshy/Tripo APIs block direct browser calls ("Failed to fetch").
-// Fix: deploy the free Hugging Face Space bridge (script in the app) and
-// paste its URL into Settings → "Bridge / Proxy URL". All provider requests
-// are then routed through your bridge: POST {url, method, headers, body}.
+// Keys live ONLY in localStorage and are sent to the chosen provider (through
+// the route above) — never to any other host.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PROVIDERS = {
@@ -33,18 +32,17 @@ export function saveApiKey(provider, key) {
 }
 export function loadProxyUrl() { return localStorage.getItem(PROXY_STORE) || '' }
 export function saveProxyUrl(url) {
-  if (url) localStorage.setItem(PROXY_STORE, url); else localStorage.removeItem(PROXY_STORE)
+  if (url) localStorage.setItem(PROXY_STORE, url.trim()); else localStorage.removeItem(PROXY_STORE)
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// Convert an uploaded File to a data-URL (what Meshy/Tripo accept as image_url).
 export function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
-    const r = new FileReader()
-    r.onload = () => resolve(r.result)
-    r.onerror = reject
-    r.readAsDataURL(file)
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = reject
+    reader.readAsDataURL(file)
   })
 }
 
@@ -56,48 +54,94 @@ export const PIPELINE_STAGES = [
   { id: 'done', label: 'Completed' },
 ]
 
-// Fetch that optionally routes through the user's HF Space bridge.
-async function apiFetch(url, { method = 'GET', headers = {}, body = null, proxyUrl = '' } = {}) {
-  if (proxyUrl) {
-    const res = await fetch(proxyUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, method, headers, body: body ? JSON.parse(body) : null }),
-    })
-    if (!res.ok) throw new Error(`Bridge HTTP ${res.status}`)
-    const { status, body: data } = await res.json()
-    return { ok: status >= 200 && status < 300, status, json: async () => data, text: async () => (typeof data === 'string' ? data : JSON.stringify(data)) }
+const API_HOSTS = {
+  'https://api.meshy.ai': '/__api/meshy',
+  'https://openapi.tripo3d.ai': '/__api/tripo',
+}
+
+const proxyEndpoint = (url) => {
+  for (const [host, prefix] of Object.entries(API_HOSTS)) {
+    if (url.startsWith(host)) return prefix + url.slice(host.length)
   }
+  return url
+}
+
+const isCorsError = (msg) => /failed to fetch|network|load failed|blocked/i.test(msg || '')
+
+// Low-level fetch with automatic routing.
+async function apiFetch(url, { method = 'GET', headers = {}, body = null, proxyUrl = '', raw = false } = {}) {
+  // 1) user bridge
+  if (proxyUrl) {
+    const target = raw ? proxyUrl : proxyEndpoint(url) // raw proxies keep the path
+    const res = await fetch(target, { method, headers, body })
+    if (!res.ok) {
+      // bridge may wrap the upstream response as {status, body}
+      return res
+    }
+    const text = await res.clone().text()
+    try {
+      const wrapped = JSON.parse(text)
+      if (wrapped && typeof wrapped === 'object' && 'status' in wrapped && 'body' in wrapped) {
+        const data = wrapped.body
+        const plain = typeof data === 'string' ? data : JSON.stringify(data)
+        return {
+          ok: wrapped.status >= 200 && wrapped.status < 300,
+          status: wrapped.status,
+          json: async () => (typeof data === 'string' ? JSON.parse(data || '{}') : data),
+          text: async () => plain,
+        }
+      }
+    } catch { /* not wrapped → use raw response below */ }
+    return {
+      ok: res.ok, status: res.status,
+      json: async () => JSON.parse(text || '{}'),
+      text: async () => text,
+    }
+  }
+
+  // 2) same-origin server proxy (Vite dev/preview or bundled Node server)
+  try {
+    const res = await fetch(proxyEndpoint(url), { method, headers, body })
+    if (res.status !== 404 && res.status !== 405) return res
+  } catch { /* fall through */ }
+
+  // 3) direct (may be blocked by CORS)
   return fetch(url, { method, headers, body })
 }
 
 /**
- * Run the generation pipeline.
- * @returns {Promise<{modelUrl:string|null, taskId:string, mock:boolean, color:string}>}
+ * Run generation. Returns { modelUrl, taskId, mock, color }.
  */
 export async function runGeneration({ provider, apiKey, images, game, hasInterior, proxyUrl = '', onProgress }) {
-  const taskId = `${provider}-${Date.now().toString(36)}`
+  const taskTag = `${provider}-${Date.now().toString(36)}`
+  const color = pickColor(images.length)
 
   if (provider === 'mock' || !apiKey) {
     const stages = [12, 38, 62, 84, 100]
     for (let i = 0; i < stages.length; i++) {
-      onProgress({ stage: i, progress: stages[i], status: i < stages.length - 1 ? 'processing' : 'completed',
-        note: i === 0 ? 'Mock mode — no API key required' : undefined })
-      await sleep(1500 + Math.random() * 500)
+      onProgress({
+        stage: i, progress: stages[i],
+        status: i < stages.length - 1 ? 'processing' : 'completed',
+        note: i === 0 ? 'Mock mode — no API key required' : undefined,
+      })
+      await sleep(1400 + Math.random() * 500)
     }
-    return { modelUrl: null, taskId, mock: true, color: pickColor(images.length) }
+    return { modelUrl: null, taskId: taskTag, mock: true, color }
   }
 
   try {
-    if (provider === 'meshy') return await runMeshy({ apiKey, images, proxyUrl, onProgress, taskId })
-    if (provider === 'tripo') return await runTripo({ apiKey, images, proxyUrl, onProgress, taskId })
+    if (provider === 'meshy') return await runMeshy({ apiKey, images, proxyUrl, onProgress, color })
+    if (provider === 'tripo') return await runTripo({ apiKey, images, proxyUrl, onProgress, color })
   } catch (err) {
-    const cors = /failed to fetch|network|load failed/i.test(err.message)
-    throw new Error(
-      cors
-        ? `${PROVIDERS[provider]?.label || provider}: browser blocked the request (CORS). Deploy the Hugging Face Space bridge (Serverless tools section) and paste its URL in API Settings — or switch to Mock mode.`
-        : `${PROVIDERS[provider]?.label || provider} request failed: ${err.message}`
-    )
+    const label = PROVIDERS[provider]?.label || provider
+    if (isCorsError(err.message)) {
+      throw new Error(
+        `${label}: the browser could not reach the API (CORS). ` +
+        `Run the app with the bundled server (npm run dev / npm run serve) so requests are proxied server-side, ` +
+        `or paste a Bridge URL in API Settings. Mock mode always works.`
+      )
+    }
+    throw new Error(`${label}: ${err.message}`)
   }
   throw new Error('Unknown provider')
 }
@@ -107,52 +151,108 @@ function pickColor(seed) {
   return palette[seed % palette.length]
 }
 
-// Meshy: POST /v2/image-to-3d  →  poll GET /v2/image-to-3d/{task_id}
-async function runMeshy({ apiKey, images, proxyUrl, onProgress, taskId }) {
-  const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
-  const res = await apiFetch('https://api.meshy.ai/v2/image-to-3d', {
-    method: 'POST', headers, proxyUrl,
-    body: JSON.stringify({
-      image_url: images[0]?.dataUrl,
-      ...(images.length > 1 ? { multi_view: images.map((i) => i.dataUrl) } : {}),
-      enable_pbr: true, should_remesh: true, should_texture: true,
-    }),
-  })
-  if (!res.ok) throw new Error(`HTTP ${res.status} — ${await res.text().then((t) => t.slice(0, 160))}`)
-  const { result: id } = await res.json()
-  onProgress({ stage: 0, progress: 10, status: 'processing' })
-
-  for (let i = 0; i < 60; i++) {
-    await sleep(3000)
-    const poll = await apiFetch(`https://api.meshy.ai/v2/image-to-3d/${id}`, { headers: { Authorization: `Bearer ${apiKey}` }, proxyUrl })
-    const data = await poll.json()
-    const pct = Math.min(95, 15 + i * 3)
-    onProgress({ stage: data.status === 'SUCCEEDED' ? 4 : 1, progress: data.status === 'SUCCEEDED' ? 100 : pct, status: data.status === 'SUCCEEDED' ? 'completed' : 'processing' })
-    if (data.status === 'SUCCEEDED') return { modelUrl: data.result?.model_urls?.glb, taskId: id, mock: false, color: pickColor(images.length) }
-    if (data.status === 'FAILED' || data.status === 'CANCELED') throw new Error(`Meshy task ${data.status}`)
-  }
-  throw new Error('Meshy polling timed out')
+async function readJson(res) {
+  const text = await res.text()
+  try { return JSON.parse(text) } catch { return { __raw: text } }
 }
 
-// Tripo3D: POST /v2.5/task (image-to-3d) → poll GET /v2.5/task/{task_id}
-async function runTripo({ apiKey, images, proxyUrl, onProgress, taskId }) {
+// ── Meshy API v2 ────────────────────────────────────────────────────────────
+// POST /openapi/v2/image-to-3d { image_url, texture_model }
+// GET  /openapi/v2/tasks/{id} → status SUCCEEDED, output.model_urls.glb
+async function runMeshy({ apiKey, images, proxyUrl, onProgress, color }) {
   const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
-  const res = await apiFetch('https://api.tripo3d.ai/v2.5/task', {
-    method: 'POST', headers, proxyUrl,
-    body: JSON.stringify({ type: 'image_to_3d', file: { url: images[0]?.dataUrl }, model_seed: 42 }),
+  const body = JSON.stringify({
+    image_url: images[0]?.dataUrl,
+    texture_model: 'meshy-7',
+    target_formats: ['glb'],
+    should_texture: true,
+    enable_pbr: true,
   })
-  if (!res.ok) throw new Error(`HTTP ${res.status} — ${await res.text().then((t) => t.slice(0, 160))}`)
-  const { data: { task_id: id } } = await res.json()
-  onProgress({ stage: 0, progress: 10, status: 'processing' })
+  const create = await apiFetch('https://api.meshy.ai/openapi/v2/image-to-3d', { method: 'POST', headers, body, proxyUrl })
+  const created = await readJson(create)
+  if (!create.ok) throw new Error(`HTTP ${create.status} — ${String(created?.message || created?.__raw || '').slice(0, 180)}`)
+  const id = created.result || created.id
+  if (!id) throw new Error('No task id returned')
+  onProgress({ stage: 0, progress: 8, status: 'processing' })
 
-  for (let i = 0; i < 60; i++) {
-    await sleep(3000)
-    const poll = await apiFetch(`https://api.tripo3d.ai/v2.5/task/${id}`, { headers: { Authorization: `Bearer ${apiKey}` }, proxyUrl })
-    const { data } = await poll.json()
-    const pct = Math.min(95, 15 + i * 3)
-    onProgress({ stage: data.status === 'success' ? 4 : 1, progress: data.status === 'success' ? 100 : pct, status: data.status === 'success' ? 'completed' : 'processing' })
-    if (data.status === 'success') return { modelUrl: data.output?.model?.url, taskId: id, mock: false, color: pickColor(images.length) }
-    if (data.status === 'failed' || data.status === 'cancelled') throw new Error(`Tripo task ${data.status}`)
+  for (let i = 0; i < 80; i++) {
+    await sleep(4000)
+    const poll = await apiFetch(`https://api.meshy.ai/openapi/v2/tasks/${id}`, { headers: { Authorization: `Bearer ${apiKey}` }, proxyUrl })
+    const data = await readJson(poll)
+    if (!poll.ok) throw new Error(`poll HTTP ${poll.status}`)
+    const status = data.status
+    const upstream = Number(data.progress) || 0
+    onProgress({
+      stage: status === 'SUCCEEDED' ? 4 : 1,
+      progress: status === 'SUCCEEDED' ? 100 : Math.max(10, Math.min(96, upstream)),
+      status: status === 'SUCCEEDED' ? 'completed' : 'processing',
+    })
+    if (status === 'SUCCEEDED') {
+      const url = data.output?.model_urls?.glb || data.model_urls?.glb
+      if (!url) throw new Error('Task succeeded but returned no GLB URL')
+      return { modelUrl: url, taskId: id, mock: false, color }
+    }
+    if (['FAILED', 'CANCELED', 'EXPIRED'].includes(status)) {
+      throw new Error(String(data.task_error?.message || `task ${status}`).slice(0, 200))
+    }
   }
-  throw new Error('Tripo polling timed out')
+  throw new Error('Timed out while polling the task')
+}
+
+// ── Tripo3D API v3 ──────────────────────────────────────────────────────────
+// POST /v3/files (multipart) → file_token
+// POST /v3/generation/image-to-model { input: file_token, model }
+// GET  /v3/tasks/{id} → status success, output.model_url
+async function runTripo({ apiKey, images, proxyUrl, onProgress, color }) {
+  const auth = { Authorization: `Bearer ${apiKey}` }
+  onProgress({ stage: 0, progress: 6, status: 'processing' })
+
+  // 1) Upload the primary photo (multipart, streams the File — no size limit issue)
+  let fileToken = null
+  const file = images[0]?.file
+  if (file) {
+    const form = new FormData()
+    form.append('file', file, file.name || 'reference.png')
+    const up = await apiFetch('https://openapi.tripo3d.ai/v3/files', { method: 'POST', headers: auth, body: form, proxyUrl })
+    const upJson = await readJson(up)
+    if (!up.ok) throw new Error(`upload HTTP ${up.status} — ${String(upJson?.message || upJson?.__raw || '').slice(0, 180)}`)
+    fileToken = upJson?.data?.file_token
+  }
+  if (!fileToken && images[0]?.dataUrl?.startsWith('http')) fileToken = images[0].dataUrl
+
+  onProgress({ stage: 1, progress: 18, status: 'processing' })
+
+  // 2) Create the image-to-3D task
+  const create = await apiFetch('https://openapi.tripo3d.ai/v3/generation/image-to-model', {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input: fileToken, model: 'v3.1-20260211', texture: true, pbr: true }),
+    proxyUrl,
+  })
+  const created = await readJson(create)
+  if (!create.ok) throw new Error(`HTTP ${create.status} — ${String(created?.message || created?.__raw || '').slice(0, 180)}`)
+  const id = created?.data?.task_id
+  if (!id) throw new Error('No task id returned')
+
+  // 3) Poll
+  for (let i = 0; i < 80; i++) {
+    await sleep(3500)
+    const poll = await apiFetch(`https://openapi.tripo3d.ai/v3/tasks/${id}`, { headers: auth, proxyUrl })
+    const data = (await readJson(poll))?.data || {}
+    const status = data.status
+    onProgress({
+      stage: status === 'success' ? 4 : 2,
+      progress: status === 'success' ? 100 : Math.max(20, Math.min(96, Number(data.progress) || 20 + i * 2)),
+      status: status === 'success' ? 'completed' : 'processing',
+    })
+    if (status === 'success') {
+      const url = data.output?.model_url || data.output?.pbr_model?.url
+      if (!url) throw new Error('Task succeeded but returned no model URL')
+      return { modelUrl: url, taskId: id, mock: false, color }
+    }
+    if (['failed', 'cancelled', 'banned', 'expired', 'unknown'].includes(status)) {
+      throw new Error(String(data?.message || `task ${status}`).slice(0, 200))
+    }
+  }
+  throw new Error('Timed out while polling the task')
 }
