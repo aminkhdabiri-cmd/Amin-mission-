@@ -23,16 +23,26 @@ const KEY_STORE = 'truckforge.apiKeys'
 const PROXY_STORE = 'truckforge.proxyUrl'
 
 export function loadApiKeys() {
-  try { return JSON.parse(localStorage.getItem(KEY_STORE) || '{}') } catch { return {} }
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY_STORE) || '{}')
+    const out = {}
+    for (const [k, v] of Object.entries(raw)) {
+      const cleaned = cleanToken(v)
+      if (cleaned) out[k] = cleaned
+    }
+    return out
+  } catch { return {} }
 }
 export function saveApiKey(provider, key) {
   const keys = loadApiKeys()
-  if (key) keys[provider] = key; else delete keys[provider]
+  const cleaned = cleanToken(key)
+  if (cleaned) keys[provider] = cleaned; else delete keys[provider]
   localStorage.setItem(KEY_STORE, JSON.stringify(keys))
 }
 export function loadProxyUrl() { return localStorage.getItem(PROXY_STORE) || '' }
 export function saveProxyUrl(url) {
-  if (url) localStorage.setItem(PROXY_STORE, url.trim()); else localStorage.removeItem(PROXY_STORE)
+  const clean = cleanToken(url)
+  if (clean) localStorage.setItem(PROXY_STORE, clean); else localStorage.removeItem(PROXY_STORE)
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -68,8 +78,60 @@ const proxyEndpoint = (url) => {
 
 const isCorsError = (msg) => /failed to fetch|network|load failed|blocked/i.test(msg || '')
 
+// ── Input sanitising ────────────────────────────────────────────────────────
+// Pasting from RTL docs/apps can embed invisible bidi marks (U+200E/200F,
+// U+202A-202E, U+2066-2069), zero-width spaces, and even Persian/Arabic
+// punctuation. HTTP headers only allow ISO-8859-1, so any such character makes
+// fetch() throw: "Failed to read the 'headers' property ... non ISO-8859-1".
+// Strip everything that is not printable ASCII from keys/tokens.
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g
+
+export function cleanToken(value) {
+  if (typeof value !== 'string') return ''
+  let out = value
+    .replace(INVISIBLE, '')        // bidi/zero-width marks
+    .replace(/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/g, '') // Arabic/Persian
+    .replace(/[\u2010-\u2015\u2018\u2019\u201C\u201D\u2026\u00AB\u00BB]/g, '') // smart punctuation
+    .replace(/[^\x20-\x7E]/g, '')  // anything else outside printable ASCII
+    .trim()
+  // If the value arrived glued to a sentence ("کلید: tsk_xxx"), keep just the
+  // token-shaped part: provider prefixes are the only reliable anchor.
+  const embedded = out.match(/\b((?:tsk|msy)_[A-Za-z0-9_]{10,})/)
+  if (embedded) return embedded[1]
+  // Otherwise drop obvious label leftovers like "key: ", "API-KEY=", quotes.
+  out = out.replace(/^[A-Za-z ]{0,12}[:=]\s*/, '').replace(/^["'`]+|["'`]+$/g, '').trim()
+  return out
+}
+
+// Make every header value ASCII-safe before it reaches fetch().
+function sanitizeHeaders(headers = {}) {
+  const out = {}
+  for (const [k, v] of Object.entries(headers)) {
+    if (v == null) continue
+    const key = cleanToken(k)
+    out[key] = /^bearer\s+/i.test(String(v))
+      ? `Bearer ${cleanToken(String(v).replace(/^bearer\s+/i, ''))}`
+      : cleanToken(String(v))
+  }
+  return out
+}
+
+// Validate a token and explain precisely what is wrong.
+export function validateKey(provider, rawKey) {
+  const key = cleanToken(rawKey)
+  if (!key) return { ok: false, reason: 'کلید خالی است.' }
+  if (provider === 'tripo' && !/^tsk_[A-Za-z0-9_]+$/.test(key))
+    return { ok: false, reason: 'کلید Tripo باید با tsk_ شروع شود و فقط حروف/عدد لاتین داشته باشد.' }
+  if (provider === 'meshy' && !/^msy_[A-Za-z0-9_]+$/.test(key))
+    return { ok: false, reason: 'کلید Meshy باید با msy_ شروع شود.' }
+  if (rawKey !== key.trim())
+    return { ok: true, sanitized: true, key, reason: 'کاراکترهای نامرئی/غیرلاتین از کلید پاک شدند.' }
+  return { ok: true, key }
+}
+
 // Low-level fetch with automatic routing.
 async function apiFetch(url, { method = 'GET', headers = {}, body = null, proxyUrl = '', raw = false } = {}) {
+  headers = sanitizeHeaders(headers)   // never let a non-ASCII char reach fetch()
   // 1) user bridge
   if (proxyUrl) {
     const target = raw ? proxyUrl : proxyEndpoint(url) // raw proxies keep the path
@@ -112,7 +174,9 @@ async function apiFetch(url, { method = 'GET', headers = {}, body = null, proxyU
 /**
  * Run generation. Returns { modelUrl, taskId, mock, color }.
  */
-export async function runGeneration({ provider, apiKey, images, game, hasInterior, proxyUrl = '', onProgress }) {
+export async function runGeneration({ provider, apiKey: rawApiKey, images, game, hasInterior, proxyUrl: rawProxy, onProgress }) {
+  const apiKey = cleanToken(rawApiKey)
+  const proxyUrl = cleanToken(rawProxy)
   const taskTag = `${provider}-${Date.now().toString(36)}`
   const color = pickColor(images.length)
 
