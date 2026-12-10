@@ -14,7 +14,8 @@
 // real .pmg/.pmd with the SCS Blender Tools / TS-SE-Tool (see in-app guide).
 // ─────────────────────────────────────────────────────────────────────────────
 import JSZip from 'jszip'
-import { saveAs } from 'file-saver'
+import FileSaver from 'file-saver'
+const { saveAs } = FileSaver
 
 const slugify = (s) =>
   (s || 'custom_ai_truck').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'custom_ai_truck'
